@@ -154,3 +154,4 @@ export default function SideBySideDiff({ experience, className }: SideBySideDiff
     </div>
   );
 }
+
