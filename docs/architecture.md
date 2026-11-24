@@ -865,3 +865,4 @@ NEXT_PUBLIC_APP_URL=http://localhost:3000
 ---
 
 *This document covers the full system architecture for Resume Shapeshifter MVP. It should be updated at the start of each implementation phase.*
+
