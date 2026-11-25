@@ -157,3 +157,4 @@ ${responsibilities}
 
 Return ONLY the JSON object. No markdown, no explanation.`;
 }
+
