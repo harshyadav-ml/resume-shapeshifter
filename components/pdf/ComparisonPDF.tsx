@@ -107,3 +107,4 @@ export default function ComparisonPDF({ run }: { run: TailoringRun }) {
     </Document>
   );
 }
+
