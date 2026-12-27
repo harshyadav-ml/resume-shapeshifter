@@ -1,9 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { useRef } from "react";
-import { FileText, FileUp, X } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { useState, useRef } from "react";
+import { FileText, FileUp, Loader2, X } from "lucide-react";
+import { cn, looksLikeRawBinaryOrPdfSyntax } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
 
 interface ResumeInputProps {
@@ -14,29 +13,66 @@ interface ResumeInputProps {
 
 export default function ResumeInput({ value, onChange, className }: ResumeInputProps) {
   const [isDragging, setIsDragging] = useState(false);
+  const [isParsingFile, setIsParsingFile] = useState(false);
+  const [fileError, setFileError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const MAX_CHARS = 12000;
 
-  const handleFile = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const text = e.target?.result as string;
-      onChange(text.slice(0, MAX_CHARS));
-    };
-    // For Phase 1 — read as text. Phase 2 will send to backend parser.
-    reader.readAsText(file);
+  const handleFile = async (file: File) => {
+    setFileError("");
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const isPlainText =
+      ext === "txt" || ext === "md" || ext === "csv" || file.type.startsWith("text/");
+
+    if (isPlainText) {
+      try {
+        const text = await file.text();
+        if (looksLikeRawBinaryOrPdfSyntax(text)) {
+          setFileError(
+            `"${file.name}" appears to contain raw PDF/binary bytes rather than plain text.`
+          );
+          return;
+        }
+        onChange(text.slice(0, MAX_CHARS));
+      } catch {
+        setFileError(`Could not read "${file.name}".`);
+      }
+      return;
+    }
+
+    setIsParsingFile(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/parse-file", { method: "POST", body: formData });
+      const data = await res.json();
+      if (!res.ok) {
+        setFileError(data?.error || `Failed to extract text from "${file.name}".`);
+        return;
+      }
+      if (typeof data?.text === "string" && data.text.trim()) {
+        onChange(data.text.slice(0, MAX_CHARS));
+      } else {
+        setFileError(`No readable text was found inside "${file.name}".`);
+      }
+    } catch {
+      setFileError(`Could not parse "${file.name}". Please paste your resume text.`);
+    } finally {
+      setIsParsingFile(false);
+    }
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
     const file = e.dataTransfer.files[0];
-    if (file) handleFile(file);
+    if (file) void handleFile(file);
   };
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) handleFile(file);
+    e.target.value = "";
+    if (file) void handleFile(file);
   };
 
   const charCount = value.length;
@@ -105,7 +141,7 @@ Or drag & drop a .txt, .pdf, or .docx file above."
         <input
           ref={fileInputRef}
           type="file"
-          accept=".txt,.pdf,.docx"
+          accept=".txt,.pdf,.docx,.md"
           onChange={handleFileInput}
           className="hidden"
           id="resume-file-input"
@@ -114,17 +150,28 @@ Or drag & drop a .txt, .pdf, or .docx file above."
         <button
           type="button"
           id="upload-resume-btn"
+          disabled={isParsingFile}
           onClick={() => fileInputRef.current?.click()}
-          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 border border-primary/20 transition-all"
+          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-primary/10 text-primary hover:bg-primary/20 border border-primary/20 transition-all disabled:opacity-50"
         >
-          <FileUp className="h-3.5 w-3.5" />
-          Upload File
+          {isParsingFile ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <FileUp className="h-3.5 w-3.5" />
+          )}
+          {isParsingFile ? "Extracting…" : "Upload File"}
         </button>
       </div>
 
+      {fileError && (
+        <p role="alert" className="text-xs text-rose-400">
+          {fileError}
+        </p>
+      )}
+
       {/* Upload hint */}
       <p className="text-xs text-muted-foreground">
-        Accepts .txt, .pdf, .docx — PDF/DOCX parsing via AI backend in Phase 2.
+        Supports .pdf, .docx, .txt, and .md resume uploads.
       </p>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { RewrittenBullet } from "@/types";
 import ConfidenceBadge from "./ConfidenceBadge";
 import {
@@ -38,6 +38,12 @@ export default function BulletCard({
   const [isEditing, setIsEditing] = useState(false);
   const [editedText, setEditedText] = useState(bullet.tailored);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!isEditing) {
+      setEditedText(bullet.tailored);
+    }
+  }, [bullet.tailored, isEditing]);
 
   const isUnchanged = bullet.original === bullet.tailored;
   const hasRisk = !!bullet.riskFlag;

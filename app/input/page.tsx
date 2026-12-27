@@ -6,7 +6,7 @@ import { useAppContext } from "@/lib/context";
 import { mockTailoringRun, mockResume, mockJD } from "@/lib/mock-data";
 import { runTailoringPipeline, ApiError } from "@/lib/api";
 import ErrorBanner from "@/components/ErrorBanner";
-import { cn } from "@/lib/utils";
+import { cn, looksLikeRawBinaryOrPdfSyntax } from "@/lib/utils";
 import {
   Loader2,
   FlaskConical,
@@ -56,6 +56,8 @@ function InputPageInner() {
 
   // Functional logic & UI states
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isParsingFile, setIsParsingFile] = useState(false);
+  const [fileError, setFileError] = useState("");
   const [pipelineStatus, setPipelineStatus] = useState("");
   const [isLoadingSample, setIsLoadingSample] = useState(false);
   const [sampleToast, setSampleToast] = useState("");
@@ -88,28 +90,84 @@ function InputPageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDemo]);
 
-  // File upload handler
-  const handleFile = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const text = e.target?.result as string;
-      if (text) {
+  // File upload handler — extracts real text from PDF / DOCX / TXT / MD
+  const handleFile = async (file: File) => {
+    setFileError("");
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const isPlainText =
+      ext === "txt" || ext === "md" || ext === "csv" || file.type.startsWith("text/");
+
+    if (isPlainText) {
+      try {
+        const text = await file.text();
+        if (looksLikeRawBinaryOrPdfSyntax(text)) {
+          setFileError(
+            `"${file.name}" appears to contain raw PDF/binary bytes rather than plain text. Please upload the original .pdf/.docx file or paste plain text.`
+          );
+          return;
+        }
         dispatch({ type: "SET_RESUME_RAW", payload: text.slice(0, MAX_CHARS) });
+        if (state.status === "error") {
+          dispatch({ type: "SET_ERRORS", payload: [] });
+        }
+      } catch {
+        setFileError(`Could not read "${file.name}". Please try pasting your resume text.`);
       }
-    };
-    reader.readAsText(file);
+      return;
+    }
+
+    setIsParsingFile(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const res = await fetch("/api/parse-file", {
+        method: "POST",
+        body: formData,
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setFileError(data?.error || `Failed to extract text from "${file.name}".`);
+        return;
+      }
+
+      const extracted = typeof data?.text === "string" ? data.text : "";
+      if (!extracted.trim()) {
+        setFileError(`No readable text was found inside "${file.name}".`);
+        return;
+      }
+
+      dispatch({ type: "SET_RESUME_RAW", payload: extracted.slice(0, MAX_CHARS) });
+      if (state.status === "error") {
+        dispatch({ type: "SET_ERRORS", payload: [] });
+      }
+      if (extracted.length > MAX_CHARS) {
+        setSampleToast(
+          `Extracted text was trimmed to ${MAX_CHARS.toLocaleString()} characters.`
+        );
+        setTimeout(() => setSampleToast(""), 4500);
+      }
+    } catch {
+      setFileError(
+        `Could not parse "${file.name}". Please check the file or paste your resume text directly.`
+      );
+    } finally {
+      setIsParsingFile(false);
+    }
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
     const file = e.dataTransfer.files[0];
-    if (file) handleFile(file);
+    if (file) void handleFile(file);
   };
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) handleFile(file);
+    e.target.value = "";
+    if (file) void handleFile(file);
   };
 
   // Sample data loading
@@ -139,6 +197,17 @@ function InputPageInner() {
 
   // Main pipeline trigger
   const handleAnalyze = async () => {
+    if (looksLikeRawBinaryOrPdfSyntax(state.resumeRaw)) {
+      dispatch({
+        type: "SET_ERRORS",
+        payload: [
+          "The resume box contains raw PDF binary/object syntax instead of readable text. Click 'Clear', then re-upload your .pdf file via 'Browse File' or paste plain text.",
+        ],
+      });
+      return;
+    }
+
+    setFileError("");
     setIsAnalyzing(true);
     setPipelineStatus("Starting analysis…");
     dispatch({ type: "SET_STATUS", payload: "parsing" });
@@ -300,27 +369,44 @@ function InputPageInner() {
               <textarea
                 id="resume-textarea"
                 value={state.resumeRaw}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setFileError("");
                   dispatch({
                     type: "SET_RESUME_RAW",
                     payload: e.target.value.slice(0, MAX_CHARS),
-                  })
-                }
+                  });
+                }}
                 placeholder={`Paste your resume here (plain text, markdown, or copy-paste from PDF/Word)...\n\nOr drag and drop a .txt, .pdf, or .docx file anywhere on this card.`}
                 className="min-h-[320px] w-full bg-transparent border-0 text-zinc-100 placeholder:text-zinc-500 resize-none focus:outline-none focus:ring-0 font-mono text-sm leading-relaxed"
                 aria-label="Resume text input"
               />
 
+              {isParsingFile && (
+                <div className="absolute inset-0 bg-[#0b0b0e]/85 backdrop-blur-sm rounded-lg flex items-center justify-center gap-2.5 text-sm font-medium text-[#41F0B1]">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Extracting readable text from document…</span>
+                </div>
+              )}
+
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".txt,.pdf,.docx,.doc,.md"
+                accept=".txt,.pdf,.docx,.md"
                 onChange={handleFileInput}
                 className="hidden"
                 id="resume-file-input"
                 aria-label="Upload resume file"
               />
             </div>
+
+            {fileError && (
+              <div
+                role="alert"
+                className="text-xs sm:text-sm text-rose-300 bg-rose-950/30 border border-rose-500/30 rounded-lg px-3.5 py-2.5 leading-relaxed"
+              >
+                {fileError}
+              </div>
+            )}
 
             {/* Card Footer: Progress + Upload Button */}
             <div className="flex items-center justify-between gap-3 pt-1">
@@ -341,11 +427,16 @@ function InputPageInner() {
 
               <button
                 type="button"
+                disabled={isParsingFile || isAnalyzing}
                 onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1.5 text-xs sm:text-sm font-medium px-3 py-1.5 rounded-lg bg-[#181a22] hover:bg-[#23232b] text-zinc-200 hover:text-white border border-[#23232b] transition-all shadow-sm"
+                className="flex items-center gap-1.5 text-xs sm:text-sm font-medium px-3 py-1.5 rounded-lg bg-[#181a22] hover:bg-[#23232b] text-zinc-200 hover:text-white border border-[#23232b] transition-all shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <FileUp className="h-4 w-4 text-[#41F0B1]" />
-                <span>Browse File</span>
+                {isParsingFile ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#41F0B1]" />
+                ) : (
+                  <FileUp className="h-4 w-4 text-[#41F0B1]" />
+                )}
+                <span>{isParsingFile ? "Extracting…" : "Browse File"}</span>
               </button>
             </div>
           </section>

@@ -26,10 +26,14 @@ const styles = StyleSheet.create({
 export default function ComparisonPDF({ run }: { run: TailoringRun }) {
   const { jdProfile, tailoredResume, originalScore, tailoredScore, gaps } = run;
 
-  // Flatten bullets for comparison — with null-safe access throughout
+  // Flatten bullets (both experience + projects) for comparison — with null-safe access throughout
   const bulletPairs: { original: string; tailored: string; changed: boolean }[] = [];
-  (tailoredResume.tailoredExperience ?? []).forEach((exp) => {
-    (exp.bullets ?? []).forEach((b) => {
+  const allEntries = [
+    ...(tailoredResume.tailoredExperience ?? []),
+    ...(tailoredResume.tailoredProjects ?? []),
+  ];
+  allEntries.forEach((entry) => {
+    (entry.bullets ?? []).forEach((b) => {
       if (!b) return; // skip null/undefined bullet entries
       // Check if user reverted it (Phase 4 compatibility)
       const isReverted = b.confirmed === false;

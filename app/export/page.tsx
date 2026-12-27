@@ -11,7 +11,7 @@ import ErrorBanner from "@/components/ErrorBanner";
 import { ArrowLeft, Download, Copy, Check } from "lucide-react";
 import Link from "next/link";
 import { TailoringRun } from "@/types";
-import { cn } from "@/lib/utils";
+import { cn, sanitizeFilename, normalizeExternalUrl } from "@/lib/utils";
 
 // NOTE: @react-pdf/renderer uses browser-only APIs (canvas, Blob, etc.).
 // Do NOT import it at module level — it crashes during Next.js SSR even on
@@ -19,18 +19,37 @@ import { cn } from "@/lib/utils";
 // Both `pdf` and the PDF document components are dynamically imported inside
 // the click handlers so they are only ever evaluated in the browser.
 
+function formatMdHeading(label: string, url?: string): string {
+  const href = normalizeExternalUrl(url);
+  return href ? `[${label}](${href})` : label;
+}
+
 function buildMarkdownResume(run: TailoringRun): string {
-  const { tailoredResume } = run;
+  const { tailoredResume, resumeProfile } = run;
   const lines: string[] = [];
 
-  if (run.resumeProfile?.contact?.name) {
-    lines.push(`# ${run.resumeProfile.contact.name}`);
+  if (resumeProfile?.contact?.name) {
+    lines.push(`# ${resumeProfile.contact.name}`);
+    if (resumeProfile.contact.headline) {
+      lines.push(`**${resumeProfile.contact.headline}**`);
+    }
+    const extraLinks = (resumeProfile.contact.links ?? [])
+      .filter((l) => l.url)
+      .map((l) => formatMdHeading(l.label || l.url, l.url));
     const contactParts = [
-      run.resumeProfile.contact.email,
-      run.resumeProfile.contact.phone,
-      run.resumeProfile.contact.location,
-      run.resumeProfile.contact.linkedin,
-      run.resumeProfile.contact.github,
+      resumeProfile.contact.email,
+      resumeProfile.contact.phone,
+      resumeProfile.contact.location,
+      resumeProfile.contact.linkedin
+        ? formatMdHeading(resumeProfile.contact.linkedin, resumeProfile.contact.linkedin)
+        : "",
+      resumeProfile.contact.github
+        ? formatMdHeading(resumeProfile.contact.github, resumeProfile.contact.github)
+        : "",
+      resumeProfile.contact.website
+        ? formatMdHeading(resumeProfile.contact.website, resumeProfile.contact.website)
+        : "",
+      ...extraLinks,
     ].filter(Boolean);
     if (contactParts.length > 0) {
       lines.push(contactParts.join(" | "));
@@ -39,12 +58,39 @@ function buildMarkdownResume(run: TailoringRun): string {
   }
 
   if (tailoredResume?.tailoredSummary) {
-    lines.push("## Summary");
+    lines.push("## Professional Summary");
     lines.push(tailoredResume.tailoredSummary);
     lines.push("");
   }
 
-  if (tailoredResume?.tailoredSkills && tailoredResume.tailoredSkills.length > 0) {
+  if (resumeProfile?.education && resumeProfile.education.length > 0) {
+    lines.push("## Education");
+    resumeProfile.education.forEach((edu) => {
+      const deg = [edu.degree, edu.field].filter(Boolean).join(" in ");
+      const inst = formatMdHeading(edu.institution, edu.url);
+      const base = [deg, inst].filter(Boolean).join(", ");
+      const dates = [edu.startDate, edu.graduationDate].filter(Boolean).join(" – ");
+      const meta = [dates, edu.location].filter(Boolean).join(" | ");
+      if (base) {
+        lines.push(`- **${base}**${meta ? ` (${meta})` : ""}`);
+      }
+      if (edu.coursework) {
+        lines.push(`  ${edu.coursework}`);
+      }
+    });
+    lines.push("");
+  }
+
+  if (
+    tailoredResume?.tailoredSkillCategories &&
+    tailoredResume.tailoredSkillCategories.length > 0
+  ) {
+    lines.push("## Skills");
+    tailoredResume.tailoredSkillCategories.forEach((cat) => {
+      lines.push(`- **${cat.category}:** ${cat.items.join(", ")}`);
+    });
+    lines.push("");
+  } else if (tailoredResume?.tailoredSkills && tailoredResume.tailoredSkills.length > 0) {
     lines.push("## Skills");
     lines.push(tailoredResume.tailoredSkills.join(", "));
     lines.push("");
@@ -53,19 +99,51 @@ function buildMarkdownResume(run: TailoringRun): string {
   if (tailoredResume?.tailoredExperience && tailoredResume.tailoredExperience.length > 0) {
     lines.push("## Experience");
     tailoredResume.tailoredExperience.forEach((exp) => {
-      lines.push(`### ${exp.title} — ${exp.company}`);
+      const companyLabel = formatMdHeading(exp.company, exp.url);
+      lines.push(`### ${exp.title} — ${companyLabel}`);
       exp.bullets.forEach((b) => {
-        lines.push(`- ${b.tailored}`);
+        const text = b.confirmed === false ? b.original : b.tailored || b.original;
+        lines.push(`- ${text}`);
       });
       lines.push("");
     });
   }
 
-  if (run.resumeProfile?.education && run.resumeProfile.education.length > 0) {
-    lines.push("## Education");
-    run.resumeProfile.education.forEach((edu) => {
-      lines.push(`- ${edu.degree} in ${edu.field}, ${edu.institution} (${edu.graduationDate})`);
+  const projects =
+    tailoredResume?.tailoredProjects && tailoredResume.tailoredProjects.length > 0
+      ? tailoredResume.tailoredProjects
+      : (resumeProfile?.projects ?? []).map((p) => ({
+          ...p,
+          bullets: (p.bullets ?? []).map((b) => ({
+            original: b,
+            tailored: b,
+            confirmed: undefined,
+          })),
+        }));
+
+  if (projects.length > 0) {
+    lines.push("## Projects");
+    projects.forEach((proj) => {
+      const dates = [proj.startDate, proj.endDate].filter(Boolean).join(" – ");
+      const titleLabel = formatMdHeading(proj.name, proj.url);
+      lines.push(`### ${titleLabel}${dates ? ` (${dates})` : ""}`);
+      proj.bullets.forEach((b) => {
+        const text = b.confirmed === false ? b.original : b.tailored || b.original;
+        lines.push(`- ${text}`);
+      });
+      lines.push("");
     });
+  }
+
+  if (resumeProfile?.certificationLinks && resumeProfile.certificationLinks.length > 0) {
+    lines.push("## Certifications");
+    resumeProfile.certificationLinks.forEach((cert) => {
+      lines.push(`- ${formatMdHeading(cert.name, cert.url)}`);
+    });
+    lines.push("");
+  } else if (resumeProfile?.certifications && resumeProfile.certifications.length > 0) {
+    lines.push("## Certifications");
+    resumeProfile.certifications.forEach((cert) => lines.push(`- ${cert}`));
     lines.push("");
   }
 
@@ -120,10 +198,7 @@ export default function ExportPage() {
         import("@/components/pdf/TailoredResumePDF"),
       ]);
       const blob = await pdf(<TailoredResumePDF run={tailoringRun} />).toBlob();
-      const safeCompany = (tailoringRun.jdProfile.company || "Company").replace(
-        /[^a-zA-Z0-9]/g,
-        "-"
-      );
+      const safeCompany = sanitizeFilename(tailoringRun.jdProfile.company || "Company") || "Company";
       downloadBlob(blob, `Tailored_Resume_${safeCompany}.pdf`);
     } catch (err) {
       console.error("PDF generation failed:", err);
@@ -140,10 +215,7 @@ export default function ExportPage() {
         import("@/components/pdf/ComparisonPDF"),
       ]);
       const blob = await pdf(<ComparisonPDF run={tailoringRun} />).toBlob();
-      const safeCompany = (tailoringRun.jdProfile.company || "Company").replace(
-        /[^a-zA-Z0-9]/g,
-        "-"
-      );
+      const safeCompany = sanitizeFilename(tailoringRun.jdProfile.company || "Company") || "Company";
       downloadBlob(blob, `Comparison_Report_${safeCompany}.pdf`);
     } catch (err) {
       console.error("Comparison PDF generation failed:", err);
@@ -163,10 +235,13 @@ export default function ExportPage() {
     }
   };
 
-  // Count review stats for the summary
-  const allBullets = tailoringRun.tailoredResume.tailoredExperience.flatMap(
-    (exp) => exp.bullets
-  );
+  // Count review stats for the summary (experience + projects)
+  const allBullets = [
+    ...tailoringRun.tailoredResume.tailoredExperience.flatMap((exp) => exp.bullets),
+    ...(tailoringRun.tailoredResume.tailoredProjects ?? []).flatMap(
+      (proj) => proj.bullets
+    ),
+  ];
   const changedBullets = allBullets.filter((b) => b.original !== b.tailored);
   const acceptedCount = changedBullets.filter((b) => b.confirmed === true).length;
   const revertedCount = changedBullets.filter((b) => b.confirmed === false).length;

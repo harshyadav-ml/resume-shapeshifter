@@ -20,23 +20,42 @@ export default function ReviewGate({
   const [acknowledged, setAcknowledged] = useState(false);
 
   // Unreviewed = has risk flag, was changed, but neither confirmed nor reverted
-  const unreviewedBullets = tailoredResume.tailoredExperience.flatMap((exp, ei) =>
-    exp.bullets
-      .map((b, bi) => ({
-        ...b,
-        ei,
-        bi,
-        company: exp.company,
-        title: exp.title,
-        text: b.tailored.slice(0, 65) + (b.tailored.length > 65 ? "…" : ""),
-      }))
-      .filter(
-        (b) =>
-          b.riskFlag &&
-          b.original !== b.tailored &&
-          b.confirmed === undefined
-      )
-  );
+  const unreviewedBullets = [
+    ...tailoredResume.tailoredExperience.flatMap((exp, ei) =>
+      exp.bullets
+        .map((b, bi) => ({
+          ...b,
+          ei,
+          bi,
+          company: exp.company,
+          title: exp.title,
+          text: b.tailored.slice(0, 65) + (b.tailored.length > 65 ? "…" : ""),
+        }))
+        .filter(
+          (b) =>
+            b.riskFlag &&
+            b.original !== b.tailored &&
+            b.confirmed === undefined
+        )
+    ),
+    ...(tailoredResume.tailoredProjects ?? []).flatMap((proj, pi) =>
+      proj.bullets
+        .map((b, bi) => ({
+          ...b,
+          ei: pi,
+          bi,
+          company: proj.name,
+          title: "Project",
+          text: b.tailored.slice(0, 65) + (b.tailored.length > 65 ? "…" : ""),
+        }))
+        .filter(
+          (b) =>
+            b.riskFlag &&
+            b.original !== b.tailored &&
+            b.confirmed === undefined
+        )
+    ),
+  ];
 
   const hasUnreviewed = unreviewedBullets.length > 0;
   const canExport = !hasUnreviewed || acknowledged;

@@ -14,7 +14,10 @@ import type { NextRequest } from "next/server";
 const rateLimit = new Map<string, { count: number; resetTime: number }>();
 
 const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
-const MAX_REQUESTS_PER_WINDOW = 5;
+// A single multi-step tailoring run sends step=1, step=2, step=3, N per-bullet step=4 calls,
+// step=5, and step=6 (~12–20 requests/run). Allow generous burst for legitimate runs while still
+// preventing infinite-loop abuse.
+const MAX_REQUESTS_PER_WINDOW = 50;
 
 export function middleware(request: NextRequest) {
   // Only rate-limit the heavy orchestrator endpoint

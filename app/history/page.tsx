@@ -58,10 +58,11 @@ function ImprovementBadge({ delta }: { delta: number }) {
 }
 
 export default async function HistoryPage() {
-  const records = await db.tailoringRunRecord.findMany({
+  const rawRecords = await db.tailoringRunRecord.findMany({
     orderBy: { createdAt: "desc" },
     take: 50,
   });
+  const records: RunRecord[] = Array.isArray(rawRecords) ? rawRecords : [];
 
   return (
     <main className="min-h-screen max-w-4xl mx-auto px-6 py-10 page-enter">

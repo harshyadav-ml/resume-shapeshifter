@@ -73,6 +73,8 @@ function makeNoOpProxy(): DbClient {
                 console.warn(
                   `[db] no-op: ${String(prop)}.${String(method)}() — SQLite unavailable`
                 );
+                if (method === "findMany") return [];
+                if (method === "count") return 0;
                 return null;
               };
             },
@@ -86,20 +88,17 @@ function makeNoOpProxy(): DbClient {
 // Initialise lazily and cache in globalThis (survives HMR reloads in dev)
 let _initPromise: Promise<DbClient> | null = null;
 
-function getDb(): DbClient {
-  if (!globalForPrisma.prisma) {
-    if (!_initPromise) {
-      _initPromise = createClientAsync().then((client) => {
-        globalForPrisma.prisma = client;
-        return client;
-      });
-    }
-    // While the async init is in flight, return the no-op proxy so that
-    // any synchronous code path (rare) does not throw.
-    // In practice all callers are async and will await the real client.
-    return makeNoOpProxy();
+async function getDbAsync(): Promise<DbClient> {
+  if (globalForPrisma.prisma) {
+    return globalForPrisma.prisma;
   }
-  return globalForPrisma.prisma;
+  if (!_initPromise) {
+    _initPromise = createClientAsync().then((client) => {
+      globalForPrisma.prisma = client;
+      return client;
+    });
+  }
+  return _initPromise;
 }
 
 // Warm up the client at module load time so it is ready before the first request
@@ -110,17 +109,33 @@ if (!globalForPrisma.prisma && !_initPromise) {
   });
 }
 
-// Export as `db` — callers use db.tailoringRunRecord.create(...) etc.
-// The proxy forwards to getDb() so it always resolves to the live client
-// once the async initialisation has completed.
+// Export as `db` — callers use await db.tailoringRunRecord.findMany(...) etc.
+// Awaits async initialisation before invoking the model method so cold-start
+// requests never hit the no-op proxy while PrismaBetterSqlite3 is loading.
 export const db: DbClient = new Proxy(
   {},
   {
-    get(_target, prop) {
-      return getDb()[prop];
+    get(_target, modelProp) {
+      if (modelProp === "then") return undefined;
+      return new Proxy(
+        {},
+        {
+          get(_t, methodProp) {
+            if (methodProp === "then") return undefined;
+            return async (...args: unknown[]) => {
+              const client = await getDbAsync();
+              const model = client[modelProp];
+              if (!model || typeof model[methodProp] !== "function") {
+                return methodProp === "findMany" ? [] : null;
+              }
+              return model[methodProp](...args);
+            };
+          },
+        }
+      );
     },
   }
 );
 
-export { getDb };
+export { getDbAsync };
 

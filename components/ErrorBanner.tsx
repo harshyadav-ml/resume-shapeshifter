@@ -27,23 +27,23 @@ export default function ErrorBanner({
   return (
     <div
       className={cn(
-        "rounded-xl border border-destructive/30 bg-destructive/5 overflow-hidden transition-all duration-300",
+        "rounded-xl border border-rose-500/35 bg-rose-950/25 overflow-hidden transition-all duration-300",
         className
       )}
       role="alert"
     >
       <div className="px-4 py-3.5 flex items-start gap-3">
         {/* Icon */}
-        <div className="h-8 w-8 rounded-lg bg-destructive/15 flex items-center justify-center shrink-0 mt-0.5">
-          <AlertCircle className="h-4 w-4 text-destructive" />
+        <div className="h-8 w-8 rounded-lg bg-rose-500/15 flex items-center justify-center shrink-0 mt-0.5">
+          <AlertCircle className="h-4 w-4 text-rose-400" />
         </div>
 
         {/* Content */}
         <div className="flex-1 min-w-0">
-          <p className="text-sm font-semibold text-destructive">{title}</p>
-          <div className="mt-1 space-y-0.5">
+          <p className="text-sm font-semibold text-rose-300">{title}</p>
+          <div className="mt-1 space-y-1">
             {errors.map((err, i) => (
-              <p key={i} className="text-xs text-destructive/80 leading-relaxed">
+              <p key={i} className="text-xs sm:text-sm text-rose-200/90 leading-relaxed break-words">
                 {errors.length > 1 && `${i + 1}. `}
                 {err}
               </p>
@@ -57,7 +57,7 @@ export default function ErrorBanner({
                 type="button"
                 id="error-retry-btn"
                 onClick={onRetry}
-                className="flex items-center gap-1.5 text-xs font-semibold text-destructive hover:text-destructive/80 bg-destructive/10 hover:bg-destructive/15 px-3 py-1.5 rounded-lg border border-destructive/20 transition-all"
+                className="flex items-center gap-1.5 text-xs font-semibold text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-500/25 px-3 py-1.5 rounded-lg border border-rose-500/30 transition-all"
               >
                 <RefreshCcw className="h-3 w-3" />
                 Retry
@@ -68,7 +68,7 @@ export default function ErrorBanner({
                 type="button"
                 id="error-dismiss-btn"
                 onClick={onDismiss}
-                className="text-xs text-destructive/60 hover:text-destructive underline underline-offset-2 transition-colors"
+                className="text-xs text-rose-300/80 hover:text-rose-200 underline underline-offset-2 transition-colors"
               >
                 Dismiss
               </button>
@@ -81,7 +81,7 @@ export default function ErrorBanner({
           <button
             type="button"
             onClick={onDismiss}
-            className="text-destructive/40 hover:text-destructive transition-colors shrink-0"
+            className="text-rose-300/60 hover:text-rose-200 transition-colors shrink-0"
             aria-label="Dismiss error"
           >
             <X className="h-4 w-4" />

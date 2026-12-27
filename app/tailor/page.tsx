@@ -13,6 +13,9 @@ import {
   TrendingUp,
   TrendingDown,
   Minus,
+  RotateCcw,
+  Save,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
@@ -23,6 +26,8 @@ export default function TailorPage() {
 
   // Animation trigger for SVG gauges and progress bars
   const [isMounted, setIsMounted] = useState(false);
+  const [isEditingSummary, setIsEditingSummary] = useState(false);
+  const [summaryDraft, setSummaryDraft] = useState("");
   useEffect(() => {
     setIsMounted(true);
   }, []);
@@ -100,8 +105,11 @@ export default function TailorPage() {
   const originalScore = tailoringRun.originalScore;
   const tailoredScore = tailoringRun.tailoredScore;
 
-  // Bullet metrics
-  const allBullets = tailoredResume.tailoredExperience.flatMap((e) => e.bullets);
+  // Bullet metrics (experience + projects)
+  const allBullets = [
+    ...tailoredResume.tailoredExperience.flatMap((e) => e.bullets),
+    ...(tailoredResume.tailoredProjects ?? []).flatMap((p) => p.bullets),
+  ];
   const changedBullets = allBullets.filter((b) => b.original !== b.tailored);
   const riskBullets = allBullets.filter((b) => !!b.riskFlag && b.original !== b.tailored);
   const highConfidence = allBullets.filter((b) => b.confidence === "high").length;
@@ -498,25 +506,103 @@ export default function TailorPage() {
           <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400 font-mono">
             TAILORED SKILLS
           </h3>
-          <div className="flex flex-wrap gap-2">
-            {tailoredResume.tailoredSkills.map((skill) => (
-              <span
-                key={skill}
-                className="text-xs sm:text-sm px-3 py-1.5 rounded-lg bg-[#16181f] text-zinc-200 border border-zinc-800 hover:border-zinc-700 transition font-mono font-medium"
-              >
-                {skill}
-              </span>
-            ))}
-          </div>
+          {tailoredResume.tailoredSkillCategories &&
+          tailoredResume.tailoredSkillCategories.length > 0 ? (
+            <div className="bg-[#121318] border border-[#20232c] p-4 rounded-xl space-y-2 text-sm text-zinc-200">
+              {tailoredResume.tailoredSkillCategories.map((cat) => (
+                <div key={cat.category} className="leading-relaxed">
+                  <span className="font-semibold text-white">{cat.category}: </span>
+                  <span className="text-zinc-300">{cat.items.join(", ")}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {tailoredResume.tailoredSkills.map((skill) => (
+                <span
+                  key={skill}
+                  className="text-xs sm:text-sm px-3 py-1.5 rounded-lg bg-[#16181f] text-zinc-200 border border-zinc-800 hover:border-zinc-700 transition font-mono font-medium"
+                >
+                  {skill}
+                </span>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* ── BEGIN: TailoredSummarySection ────────────────────────── */}
         <section aria-label="Tailored Summary" className="space-y-2.5 pt-2">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400 font-mono">
-            TAILORED SUMMARY
-          </h3>
-          <div className="bg-[#121318] border border-[#20232c] p-4.5 rounded-xl text-sm sm:text-base text-zinc-200 leading-relaxed font-sans shadow-sm">
-            {tailoredResume.tailoredSummary}
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400 font-mono">
+              TAILORED SUMMARY
+            </h3>
+            <div className="flex items-center gap-3">
+              {tailoringRun.resumeProfile.summary &&
+                tailoredResume.tailoredSummary !== tailoringRun.resumeProfile.summary && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatch({
+                        type: "EDIT_SUMMARY",
+                        payload: tailoringRun.resumeProfile.summary,
+                      })
+                    }
+                    className="flex items-center gap-1 text-xs text-zinc-400 hover:text-white transition-colors font-mono"
+                    title="Revert summary to original text"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Revert to Original</span>
+                  </button>
+                )}
+              {!isEditingSummary && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSummaryDraft(tailoredResume.tailoredSummary);
+                    setIsEditingSummary(true);
+                  }}
+                  className="flex items-center gap-1 text-xs text-zinc-300 hover:text-white transition-colors font-mono font-medium"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit</span>
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="bg-[#121318] border border-[#20232c] p-4 rounded-xl text-sm sm:text-base text-zinc-200 leading-relaxed font-sans shadow-sm">
+            {isEditingSummary ? (
+              <div className="space-y-2.5">
+                <textarea
+                  value={summaryDraft}
+                  onChange={(e) => setSummaryDraft(e.target.value)}
+                  className="w-full bg-[#0c0d10] border border-teal-500/40 rounded-lg p-3 text-sm text-zinc-100 font-sans focus:outline-none focus:ring-1 focus:ring-teal-400 resize-none min-h-[100px] leading-relaxed"
+                  aria-label="Edit tailored summary"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingSummary(false)}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-800 text-zinc-300 hover:text-white transition"
+                  >
+                    <X className="w-3.5 h-3.5" /> Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (summaryDraft.trim()) {
+                        dispatch({ type: "EDIT_SUMMARY", payload: summaryDraft.trim() });
+                      }
+                      setIsEditingSummary(false);
+                    }}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-bold bg-teal-500 text-gray-950 hover:bg-teal-400 transition"
+                  >
+                    <Save className="w-3.5 h-3.5" /> Save
+                  </button>
+                </div>
+              </div>
+            ) : (
+              tailoredResume.tailoredSummary
+            )}
           </div>
         </section>
 
@@ -525,7 +611,10 @@ export default function TailorPage() {
           <div className="flex items-center justify-between">
             <h2 className="text-base sm:text-lg font-semibold text-white">Bullet Changes</h2>
           </div>
-          <SideBySideDiff experience={tailoredResume.tailoredExperience} />
+          <SideBySideDiff
+            experience={tailoredResume.tailoredExperience}
+            projects={tailoredResume.tailoredProjects}
+          />
         </section>
       </main>
 

@@ -85,9 +85,20 @@ export interface CallGroqOptions {
   /** Maximum retry attempts. Default 3. */
   maxRetries?: number;
   /**
-   * Maximum tokens for this call. Default 2048.
+   * Maximum tokens for this call. Default 2500.
    */
   maxTokens?: number;
+  /**
+   * Reasoning effort hint for gpt-oss models. Defaults to "low" so reasoning
+   * tokens don't starve structured JSON output on large resumes.
+   */
+  reasoningEffort?: "none" | "default" | "low" | "medium" | "high";
+  /**
+   * Optional semantic validator invoked after Zod validation succeeds.
+   * Return a descriptive error string to trigger an automatic self-correction retry,
+   * or null when valid.
+   */
+  postValidate?: (data: unknown) => string | null;
 }
 
 // ── Backoff Helpers ──────────────────────────────────────────────────────────
@@ -129,6 +140,19 @@ function isTransientError(err: unknown): boolean {
     if ("code" in err) {
       const code = (err as { code: string }).code;
       return TRANSIENT_NETWORK_CODES.has(code);
+    }
+  }
+  return false;
+}
+
+function isNonRetryableClientError(err: unknown): boolean {
+  if (err && typeof err === "object" && "status" in err) {
+    const status = (err as { status: number }).status;
+    // 400/404/413/422 won't succeed on identical retry unless Groq reported json_validate_failed
+    if (status === 404 || status === 413 || status === 422) return true;
+    if (status === 400) {
+      const msg = err instanceof Error ? err.message : JSON.stringify(err);
+      return !msg.includes("json_validate_failed");
     }
   }
   return false;
@@ -194,11 +218,18 @@ async function withRetry<T>(
     } catch (err) {
       lastError = err;
 
-      // Auth errors are never retried
+      // Auth errors and deterministic 4xx client errors are never retried
       if (isAuthError(err)) {
         const status = (err as { status: number }).status;
         log.error(`Auth error (${status}) — aborting immediately.`);
         throw new GROQAuthError(status);
+      }
+
+      if (isNonRetryableClientError(err)) {
+        log.error("Non-retryable client error — aborting immediately.", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
       }
 
       const isLast = attempt === maxRetries - 1;
@@ -284,6 +315,8 @@ export async function callGroq<T>(
     temperature = 0,
     maxRetries = 3,
     maxTokens = 2500,
+    reasoningEffort = "low",
+    postValidate,
   } = opts;
 
   const client = getClient();
@@ -312,6 +345,9 @@ export async function callGroq<T>(
             response_format: { type: "json_object" },
             temperature,
             ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+            ...(model.includes("gpt-oss") && reasoningEffort
+              ? { reasoning_effort: reasoningEffort }
+              : {}),
           },
           // groq-sdk accepts fetch-compatible options as second arg
           { signal: controller.signal }
@@ -345,6 +381,20 @@ export async function callGroq<T>(
 
       // Validate with Zod — throws ZodError on failure
       const validated = schema.parse(parsed);
+
+      if (postValidate) {
+        const semanticIssue = postValidate(validated);
+        if (semanticIssue) {
+          throw new ZodError([
+            {
+              code: "custom",
+              path: [],
+              message: semanticIssue,
+            },
+          ]);
+        }
+      }
+
       log.info("Validation passed.");
       return validated;
     },

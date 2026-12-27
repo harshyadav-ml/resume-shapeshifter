@@ -4,9 +4,40 @@ import React, { createContext, useContext, useReducer, ReactNode } from "react";
 import {
   AppState,
   AppAction,
+  TailoredResume,
   TailoringRun,
 } from "@/types";
 import { calculateDynamicScore } from "@/lib/scoring";
+
+/** Updates tailoredResume on state and dynamically recalculates tailoredScore. */
+function withUpdatedTailoredResume(
+  state: AppState,
+  updatedTailored: TailoredResume
+): AppState {
+  const updatedScore = state.tailoringRun
+    ? calculateDynamicScore(
+        state.tailoringRun.originalScore,
+        state.tailoringRun.jdProfile,
+        updatedTailored.tailoredExperience,
+        state.tailoringRun.resumeProfile.skills,
+        updatedTailored.tailoredProjects ?? []
+      )
+    : null;
+
+  const updatedRun = state.tailoringRun
+    ? {
+        ...state.tailoringRun,
+        tailoredResume: updatedTailored,
+        ...(updatedScore ? { tailoredScore: updatedScore } : {}),
+      }
+    : null;
+
+  return {
+    ...state,
+    tailoredResume: updatedTailored,
+    tailoringRun: updatedRun,
+  };
+}
 
 // ----------------------------------------------------------
 // Initial State
@@ -36,7 +67,11 @@ function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, jdRaw: action.payload };
 
     case "SET_STATUS":
-      return { ...state, status: action.payload };
+      return {
+        ...state,
+        status: action.payload,
+        ...(action.payload === "parsing" ? { errors: [] } : {}),
+      };
 
     case "SET_RUN": {
       // Support both bare TailoringRun and { run, status, errors } pipeline result
@@ -53,19 +88,25 @@ function appReducer(state: AppState, action: AppAction): AppState {
         : undefined;
 
       // Ensure tailoredScore reflects the applied changes rather than mirroring originalScore
+      const hasBulletChanges =
+        run.tailoredResume?.tailoredExperience?.some((exp) =>
+          exp.bullets.some((b) => b.original !== b.tailored)
+        ) ||
+        run.tailoredResume?.tailoredProjects?.some((proj) =>
+          proj.bullets.some((b) => b.original !== b.tailored)
+        );
       if (
         run.originalScore &&
         run.tailoredScore &&
         run.tailoredScore.overallScore <= run.originalScore.overallScore &&
-        run.tailoredResume?.tailoredExperience?.some((exp) =>
-          exp.bullets.some((b) => b.original !== b.tailored)
-        )
+        hasBulletChanges
       ) {
         const dynamicTailoredScore = calculateDynamicScore(
           run.originalScore,
           run.jdProfile,
           run.tailoredResume.tailoredExperience,
-          run.resumeProfile?.skills || []
+          run.resumeProfile?.skills || [],
+          run.tailoredResume.tailoredProjects ?? []
         );
         run = {
           ...run,
@@ -87,7 +128,16 @@ function appReducer(state: AppState, action: AppAction): AppState {
     }
 
     case "SET_ERRORS":
-      return { ...state, errors: action.payload, status: "error" };
+      return {
+        ...state,
+        errors: action.payload,
+        status:
+          action.payload.length === 0
+            ? state.tailoringRun
+              ? "done"
+              : "idle"
+            : "error",
+      };
 
     case "CONFIRM_BULLET": {
       if (!state.tailoredResume) return state;
@@ -103,34 +153,10 @@ function appReducer(state: AppState, action: AppAction): AppState {
           };
         }
       );
-      const updatedTailored = {
+      return withUpdatedTailoredResume(state, {
         ...state.tailoredResume,
         tailoredExperience: updatedExperience,
-      };
-
-      // Dynamically recalculate tailoredScore based on the applied/confirmed changes
-      const updatedScore = state.tailoringRun
-        ? calculateDynamicScore(
-            state.tailoringRun.originalScore,
-            state.tailoringRun.jdProfile,
-            updatedExperience,
-            state.tailoringRun.resumeProfile.skills
-          )
-        : null;
-
-      const updatedRun = state.tailoringRun
-        ? {
-            ...state.tailoringRun,
-            tailoredResume: updatedTailored,
-            ...(updatedScore ? { tailoredScore: updatedScore } : {}),
-          }
-        : null;
-
-      return {
-        ...state,
-        tailoredResume: updatedTailored,
-        tailoringRun: updatedRun,
-      };
+      });
     }
 
     case "REVERT_BULLET": {
@@ -147,34 +173,10 @@ function appReducer(state: AppState, action: AppAction): AppState {
           };
         }
       );
-      const updatedTailored = {
+      return withUpdatedTailoredResume(state, {
         ...state.tailoredResume,
         tailoredExperience: updatedExperience,
-      };
-
-      // Dynamically recalculate tailoredScore based on the applied/reverted changes
-      const updatedScore = state.tailoringRun
-        ? calculateDynamicScore(
-            state.tailoringRun.originalScore,
-            state.tailoringRun.jdProfile,
-            updatedExperience,
-            state.tailoringRun.resumeProfile.skills
-          )
-        : null;
-
-      const updatedRun = state.tailoringRun
-        ? {
-            ...state.tailoringRun,
-            tailoredResume: updatedTailored,
-            ...(updatedScore ? { tailoredScore: updatedScore } : {}),
-          }
-        : null;
-
-      return {
-        ...state,
-        tailoredResume: updatedTailored,
-        tailoringRun: updatedRun,
-      };
+      });
     }
 
     case "EDIT_BULLET": {
@@ -191,34 +193,58 @@ function appReducer(state: AppState, action: AppAction): AppState {
           };
         }
       );
-      const updatedTailored = {
+      return withUpdatedTailoredResume(state, {
         ...state.tailoredResume,
         tailoredExperience: updatedExperience,
-      };
+      });
+    }
 
-      // Recalculate tailoredScore based on the edited bullets
-      const updatedScore = state.tailoringRun
-        ? calculateDynamicScore(
-            state.tailoringRun.originalScore,
-            state.tailoringRun.jdProfile,
-            updatedExperience,
-            state.tailoringRun.resumeProfile.skills
-          )
-        : null;
+    case "CONFIRM_PROJECT_BULLET": {
+      if (!state.tailoredResume?.tailoredProjects) return state;
+      const updatedProjects = state.tailoredResume.tailoredProjects.map(
+        (proj, pi) => {
+          if (pi !== action.payload.projectIndex) return proj;
+          return {
+            ...proj,
+            bullets: proj.bullets.map((bullet, bi) => {
+              if (bi !== action.payload.bulletIndex) return bullet;
+              return { ...bullet, confirmed: action.payload.confirmed };
+            }),
+          };
+        }
+      );
+      return withUpdatedTailoredResume(state, {
+        ...state.tailoredResume,
+        tailoredProjects: updatedProjects,
+      });
+    }
 
-      const updatedRun = state.tailoringRun
-        ? {
-            ...state.tailoringRun,
-            tailoredResume: updatedTailored,
-            ...(updatedScore ? { tailoredScore: updatedScore } : {}),
-          }
-        : null;
+    case "EDIT_PROJECT_BULLET": {
+      if (!state.tailoredResume?.tailoredProjects) return state;
+      const updatedProjects = state.tailoredResume.tailoredProjects.map(
+        (proj, pi) => {
+          if (pi !== action.payload.projectIndex) return proj;
+          return {
+            ...proj,
+            bullets: proj.bullets.map((bullet, bi) => {
+              if (bi !== action.payload.bulletIndex) return bullet;
+              return { ...bullet, tailored: action.payload.tailored, confirmed: true };
+            }),
+          };
+        }
+      );
+      return withUpdatedTailoredResume(state, {
+        ...state.tailoredResume,
+        tailoredProjects: updatedProjects,
+      });
+    }
 
-      return {
-        ...state,
-        tailoredResume: updatedTailored,
-        tailoringRun: updatedRun,
-      };
+    case "EDIT_SUMMARY": {
+      if (!state.tailoredResume) return state;
+      return withUpdatedTailoredResume(state, {
+        ...state.tailoredResume,
+        tailoredSummary: action.payload,
+      });
     }
 
     case "RESET":

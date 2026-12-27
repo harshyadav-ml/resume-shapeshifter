@@ -2,13 +2,14 @@ import type {
   MatchScore,
   JobDescriptionProfile,
   TailoredExperienceEntry,
+  TailoredProjectEntry,
 } from "@/types";
 
 /**
  * Dynamically recalculates the tailored match score based on currently applied changes.
  *
  * Takes into account:
- * - Active bullets (tailored if confirmed or pending; original if reverted with confirmed === false)
+ * - Active bullets (experience + projects: tailored if confirmed or pending; original if reverted)
  * - Keywords addressed by active tailored bullets
  * - Required skills evidenced in active bullets
  * - Responsibility alignment evidenced in active bullets
@@ -20,7 +21,8 @@ export function calculateDynamicScore(
   baseScore: MatchScore,
   jdProfile: JobDescriptionProfile,
   tailoredExperience: TailoredExperienceEntry[],
-  resumeSkills: string[] = []
+  resumeSkills: string[] = [],
+  tailoredProjects: TailoredProjectEntry[] = []
 ): MatchScore {
   const requiredSkills = Array.isArray(jdProfile.requiredSkills)
     ? jdProfile.requiredSkills
@@ -30,14 +32,19 @@ export function calculateDynamicScore(
     baseScore.total_required_skills || 1
   );
 
-  // 1. Gather active bullets and their text
+  // 1. Gather active bullets (both experience and projects) and their text
   const activeBulletsText: string[] = [];
   const activeKeywords = new Set<string>();
   let totalBullets = 0;
   let activeChangedBullets = 0;
 
-  for (const exp of tailoredExperience) {
-    for (const b of exp.bullets) {
+  const allGroups = [
+    ...(tailoredExperience ?? []),
+    ...(tailoredProjects ?? []),
+  ];
+
+  for (const entry of allGroups) {
+    for (const b of entry.bullets ?? []) {
       totalBullets++;
       const isReverted = b.confirmed === false;
       const isChanged = b.original !== b.tailored;

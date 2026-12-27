@@ -25,14 +25,21 @@ export const maxDuration = 60;
 import { NextRequest, NextResponse } from "next/server";
 
 import { callGroq } from "@/lib/groq";
+import { looksLikeRawBinaryOrPdfSyntax } from "@/lib/utils";
 import {
   ResumeProfileSchema,
   JobDescriptionProfileSchema,
   MatchScoreSchema,
   GapAnalysisResultSchema,
   RewrittenBulletSchema,
+  SummaryRewriteResultSchema,
   StepInputSchemas,
 } from "@/lib/schemas";
+import {
+  SUMMARY_REWRITER_SYSTEM_PROMPT,
+  buildSummaryRewriterUserPrompt,
+  SUMMARY_REWRITER_PROMPT_VERSION,
+} from "@/lib/prompts/summary-rewriter";
 import {
   RESUME_PARSER_SYSTEM_PROMPT,
   buildResumeParserUserPrompt,
@@ -106,16 +113,60 @@ export async function POST(request: NextRequest) {
           return unprocessableEntity("Invalid request body for step 1", parsed.error.issues);
         }
         const { resumeText } = parsed.data;
+        if (looksLikeRawBinaryOrPdfSyntax(resumeText)) {
+          return badRequest(
+            "Received raw PDF or binary file syntax instead of readable text. Please upload your .pdf or .docx via the file upload button or paste plain text."
+          );
+        }
         console.log("[tailor-run] Step 1: Parsing resume...", {
           promptVersion: RESUME_PARSER_PROMPT_VERSION,
         });
+        const hasEducationHeading = /\beducation\b/i.test(resumeText);
+        const hasProjectsHeading = /\bprojects?\b/i.test(resumeText);
+        const hasExperienceHeading = /\b(?:work\s+)?(?:experience|employment)\b/i.test(resumeText);
+
         const resumeProfile = await callGroq(
           RESUME_PARSER_SYSTEM_PROMPT,
           buildResumeParserUserPrompt(resumeText),
           ResumeProfileSchema,
-          { maxTokens: 2500 }
+          {
+            maxTokens: 6000,
+            reasoningEffort: "low",
+            postValidate: (data) => {
+              const p = data as z.infer<typeof ResumeProfileSchema>;
+              const missing: string[] = [];
+              if (hasEducationHeading && p.education.length === 0) {
+                missing.push(
+                  "education[] is empty even though an Education section exists in the resume — extract ALL education/program entries into education[]"
+                );
+              }
+              if (
+                hasProjectsHeading &&
+                p.projects.length === 0 &&
+                p.experience.length === 0
+              ) {
+                missing.push(
+                  "projects[] is empty even though a Projects section exists in the resume — extract ALL projects and their bullets into projects[]"
+                );
+              }
+              if (
+                hasExperienceHeading &&
+                p.experience.length === 0 &&
+                p.projects.length === 0
+              ) {
+                missing.push(
+                  "experience[] is empty even though an Experience section exists in the resume"
+                );
+              }
+              return missing.length > 0 ? missing.join("; ") : null;
+            },
+          }
         );
-        console.log("[tailor-run] Step 1 complete");
+        console.log("[tailor-run] Step 1 complete", {
+          eduCount: resumeProfile.education.length,
+          expCount: resumeProfile.experience.length,
+          projCount: resumeProfile.projects.length,
+        });
         return ok({ resumeProfile });
       }
 
@@ -133,7 +184,7 @@ export async function POST(request: NextRequest) {
           JD_EXTRACTION_SYSTEM_PROMPT,
           buildJDExtractionUserPrompt(jdText),
           JobDescriptionProfileSchema,
-          { maxTokens: 2500 }
+          { maxTokens: 5000, reasoningEffort: "low" }
         );
         console.log("[tailor-run] Step 2 complete");
         return ok({ jdProfile });
@@ -279,7 +330,7 @@ export async function POST(request: NextRequest) {
             jdProfile as unknown as Record<string, unknown>
           ),
           GapAnalysisResultSchema,
-          { maxTokens: 2500 }
+          { maxTokens: 5000, reasoningEffort: "low" }
         );
         const order: Record<string, number> = { high: 0, medium: 1, low: 2 };
         const gaps = [...gapResult.gaps].sort(
@@ -330,13 +381,47 @@ export async function POST(request: NextRequest) {
         return ok({ tailoredScore, fallbackToLocalScore: false });
       }
 
+      // ── Step 7: Tailor summary ────────────────────────────────────────────
+      case "7": {
+        const parsed = StepInputSchemas["7"].safeParse(rawBody);
+        if (!parsed.success) {
+          return unprocessableEntity("Invalid request body for step 7", parsed.error.issues);
+        }
+        const { resumeProfile, jdProfile } = parsed.data;
+        console.log("[tailor-run] Step 7: Tailoring summary...", {
+          promptVersion: SUMMARY_REWRITER_PROMPT_VERSION,
+        });
+        try {
+          const result = await callGroq(
+            SUMMARY_REWRITER_SYSTEM_PROMPT,
+            buildSummaryRewriterUserPrompt(
+              resumeProfile as unknown as Record<string, unknown>,
+              jdProfile as unknown as Record<string, unknown>
+            ),
+            SummaryRewriteResultSchema,
+            { maxTokens: 2000, reasoningEffort: "low", maxRetries: 2 }
+          );
+          return ok({
+            tailoredSummary: result.tailoredSummary || resumeProfile.summary,
+            changeReason: result.changeReason,
+          });
+        } catch (sumErr) {
+          console.warn(
+            "[tailor-run] Step 7 summary rewrite failed — preserving original summary:",
+            sumErr
+          );
+          return ok({
+            tailoredSummary: resumeProfile.summary,
+            changeReason: "Original summary preserved",
+          });
+        }
+      }
+
       default:
-        return badRequest(`Unknown step "${step}". Must be 1–6.`);
+        return badRequest(`Unknown step "${step}". Must be 1–7.`);
     }
   } catch (error) {
     console.error(`[tailor-run] Step ${step} failed:`, error);
-    const message =
-      error instanceof Error ? error.message : "An unexpected error occurred";
 
     // If step was 4 and an unexpected network drop-off occurred, return fallback original bullet
     // so Vercel killing the process never passes an unhandled fetch error to the client.
@@ -355,9 +440,34 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    // Format ZodError cleanly instead of exposing raw Zod v4 JSON issue arrays
+    if (error instanceof ZodError) {
+      const summary = error.issues
+        .map((i) => `${i.path.join(".") || "field"}: ${i.message}`)
+        .join("; ");
+      return NextResponse.json(
+        {
+          error: `Structured output validation failed (${summary}). Please check your resume text and try again.`,
+          code: "VALIDATION_ERROR",
+          details: error.issues,
+        },
+        { status: 422 }
+      );
+    }
+
+    const message =
+      error instanceof Error ? error.message : "An unexpected error occurred";
+    const status =
+      error &&
+      typeof error === "object" &&
+      "status" in error &&
+      typeof (error as { status: unknown }).status === "number"
+        ? (error as { status: number }).status
+        : 500;
+
     return NextResponse.json(
-      { error: message, code: "INTERNAL_ERROR" },
-      { status: 500 }
+      { error: message, code: status === 429 ? "RATE_LIMITED" : "INTERNAL_ERROR" },
+      { status }
     );
   }
 }

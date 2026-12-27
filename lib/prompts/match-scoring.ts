@@ -9,31 +9,32 @@
  */
 
 /** Prompt version string — stored in DB run records for auditability. */
-export const MATCH_SCORING_PROMPT_VERSION = "v2.2";
+export const MATCH_SCORING_PROMPT_VERSION = "v2.3";
 
 export const MATCH_SCORING_SYSTEM_PROMPT = `You are a deterministic, objective resume match evaluator.
 You MUST calculate match scores using strict arithmetic to eliminate subjective scoring and ensure consistent outputs across runs.
 
 ARITHMETIC SCORING PROCEDURE:
 1. COUNT REQUIRED SKILLS:
-   - Identify every required skill explicitly listed in the Job Description (requiredSkills).
+   - Identify every required skill/requirement explicitly listed in the Job Description (requiredSkills).
    - Set total_required_skills = count of requiredSkills (integer >= 1). If the list is empty, count skills from qualifications or keywords.
 
 2. COUNT MATCHED SKILLS:
-   - Count the exact number of required skills that have direct, explicit evidence in the resume (skills list, work experience bullets, or projects).
-   - Do NOT assume, infer, or award credit for unmentioned technologies.
+   - Count the exact number of required skills that have direct, explicit evidence across the resume (skills list, summary, work experience bullets, OR project bullets & technologies).
+   - Treat candidate Projects as legitimate engineering evidence (especially for interns and early-career candidates).
+   - Do NOT assume credit for technologies or skills with zero evidence in the resume.
    - Set matched_skills = exact count of substantiated required skills (integer >= 0, <= total_required_skills).
 
 3. COMPUTE STRICT ARITHMETIC SCORES:
    - skillCoverageScore = Math.round((matched_skills / total_required_skills) * 100)
-   - responsibilityAlignmentScore (0–100): Percentage of JD core responsibilities evidenced in the candidate's experience bullets.
+   - responsibilityAlignmentScore (0–100): Percentage of JD core responsibilities evidenced in the candidate's experience AND project bullets.
    - keywordScore (0–100): Percentage of top JD keywords appearing naturally in the resume text.
-   - seniorityScore (0–100): 100 if candidate experience matches/exceeds JD seniority; 75 if 1 level below; 50 if 2 levels below; 25 if junior.
+   - seniorityScore (0–100): 100 if candidate experience matches/exceeds JD seniority (including intern candidates applying to intern roles); 75 if 1 level below; 50 if 2 levels below; 25 otherwise.
    - overallScore = Math.round((skillCoverageScore * 0.40) + (responsibilityAlignmentScore * 0.30) + (keywordScore * 0.15) + (seniorityScore * 0.15))
 
 RULES:
 - Both matched_skills and total_required_skills MUST be exact integers.
-- criticalMissingRequirements: list ONLY required skills from the JD that are absent in the resume.
+- criticalMissingRequirements: list ONLY required skills from the JD that lack evidence in the resume.
 - explanation: State the exact mathematical breakdown (e.g. "Candidate matched X of Y required skills (Z%)...") followed by a concise 2-sentence summary of strengths and gaps.
 - Output raw JSON ONLY. No markdown backticks (\`\`\`json), no preamble, no postscript.
 
@@ -59,12 +60,16 @@ interface ExperienceSummaryEntry {
   bullets: string[];
 }
 
+interface ProjectSummaryEntry {
+  name: string;
+  bullets: string[];
+  technologies: string[];
+}
+
 /**
  * Builds a compact resume summary object to avoid sending the full JSON.
- * Aggressively truncated to stay within Groq Free Tier TPM limits:
- * - Maximum of first 3 bullets per job
- * - Each bullet truncated to maximum 150 characters
- * - Compact skills and summary
+ * Includes BOTH work experience AND projects so intern/project-heavy resumes
+ * are scored accurately without token bloat.
  *
  * @param resume Structured resume object from the LLM or validated schema.
  */
@@ -74,14 +79,16 @@ function buildCompactResumeSummary(resume: Record<string, unknown>): Record<stri
   const experience = Array.isArray(resume.experience)
     ? (resume.experience as Array<Record<string, unknown>>)
     : [];
+  const projects = Array.isArray(resume.projects)
+    ? (resume.projects as Array<Record<string, unknown>>)
+    : [];
   const education = Array.isArray(resume.education)
     ? (resume.education as Array<Record<string, unknown>>)
     : [];
 
-  // Build experience summary: max 3 bullets per job, max 150 chars per bullet
-  const experienceSummary: ExperienceSummaryEntry[] = experience.map((e) => {
-    const rawBullets = Array.isArray(e.bullets) ? e.bullets : [];
-    const bullets = rawBullets
+  const extractCompactBullets = (rawBullets: unknown): string[] => {
+    if (!Array.isArray(rawBullets)) return [];
+    return rawBullets
       .map((b) => {
         const text =
           typeof b === "string"
@@ -89,31 +96,45 @@ function buildCompactResumeSummary(resume: Record<string, unknown>): Record<stri
             : (b as { tailored?: string; original?: string })?.tailored ||
               (b as { original?: string })?.original ||
               "";
-        return text.trim().slice(0, 150);
+        return text.trim().slice(0, 220);
       })
       .filter(Boolean)
-      .slice(0, 3);
+      .slice(0, 4);
+  };
 
-    return {
-      company: typeof e.company === "string" ? e.company : "",
-      title: typeof e.title === "string" ? e.title : "",
-      bullets,
-    };
-  });
+  const experienceSummary: ExperienceSummaryEntry[] = experience.map((e) => ({
+    company: typeof e.company === "string" ? e.company : "",
+    title: typeof e.title === "string" ? e.title : "",
+    bullets: extractCompactBullets(e.bullets),
+  }));
 
-  // Rough years-of-experience estimate based on number of roles
+  const projectsSummary: ProjectSummaryEntry[] = projects.map((p) => ({
+    name: typeof p.name === "string" ? p.name : "",
+    bullets: extractCompactBullets(p.bullets),
+    technologies: Array.isArray(p.technologies)
+      ? (p.technologies as string[]).slice(0, 12)
+      : [],
+  }));
+
   const yearsOfExperience =
-    experience.length > 0 ? `~${experience.length * 1.5}+ years (estimated)` : "Unknown";
+    experience.length > 0
+      ? `~${experience.length * 1.5}+ years (estimated)`
+      : projects.length > 0
+      ? "Intern / Academic & System Projects"
+      : "Unknown";
 
   return {
     name: contact.name ?? "",
-    skills: skills.slice(0, 25),
+    headline: contact.headline ?? "",
+    skills: skills.slice(0, 30),
     experienceSummary,
+    projectsSummary,
     yearsOfExperience,
-    educationLevel: education.length > 0
-      ? (education[0] as Record<string, string>)?.degree ?? ""
-      : "",
-    summary: typeof resume.summary === "string" ? resume.summary.slice(0, 180) : "",
+    educationLevel:
+      education.length > 0
+        ? (education[0] as Record<string, string>)?.degree ?? ""
+        : "",
+    summary: typeof resume.summary === "string" ? resume.summary.slice(0, 350) : "",
   };
 }
 

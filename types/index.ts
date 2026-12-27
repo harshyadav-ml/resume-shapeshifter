@@ -6,13 +6,26 @@
 // Core Resume Types
 // ----------------------------------------------------------
 
+export interface ContactLink {
+  label: string;
+  url: string;
+}
+
 export interface ContactInfo {
   name: string;
+  headline?: string;
   email: string;
   phone?: string;
   location?: string;
   linkedin?: string;
   github?: string;
+  website?: string;
+  links?: ContactLink[];
+}
+
+export interface SkillCategory {
+  category: string;
+  items: string[];
 }
 
 export interface ExperienceEntry {
@@ -20,12 +33,18 @@ export interface ExperienceEntry {
   title: string;
   startDate: string;
   endDate: string; // "Present" if current
+  location?: string;
+  url?: string;
   bullets: string[];
 }
 
 export interface ProjectEntry {
   name: string;
   description: string;
+  startDate?: string;
+  endDate?: string;
+  location?: string;
+  url?: string;
   bullets: string[];
   technologies: string[];
 }
@@ -34,18 +53,29 @@ export interface EducationEntry {
   institution: string;
   degree: string;
   field: string;
+  startDate?: string;
   graduationDate: string;
+  location?: string;
   gpa?: string;
+  coursework?: string;
+  url?: string;
+}
+
+export interface CertificationLink {
+  name: string;
+  url: string;
 }
 
 export interface ResumeProfile {
   contact: ContactInfo;
   summary: string;
   skills: string[];
+  skillCategories?: SkillCategory[];
   experience: ExperienceEntry[];
   projects: ProjectEntry[];
   education: EducationEntry[];
   certifications: string[];
+  certificationLinks?: CertificationLink[];
 }
 
 // ----------------------------------------------------------
@@ -103,13 +133,28 @@ export interface RewrittenBullet {
 export interface TailoredExperienceEntry {
   company: string;
   title: string;
+  location?: string;
+  url?: string;
+  bullets: RewrittenBullet[];
+}
+
+export interface TailoredProjectEntry {
+  name: string;
+  description?: string;
+  startDate?: string;
+  endDate?: string;
+  location?: string;
+  url?: string;
+  technologies?: string[];
   bullets: RewrittenBullet[];
 }
 
 export interface TailoredResume {
   tailoredSummary: string;
   tailoredSkills: string[];
+  tailoredSkillCategories?: SkillCategory[];
   tailoredExperience: TailoredExperienceEntry[];
+  tailoredProjects?: TailoredProjectEntry[];
 }
 
 // ----------------------------------------------------------
@@ -191,4 +236,7 @@ export type AppAction =
   | { type: "RESET" }
   | { type: "CONFIRM_BULLET"; payload: { experienceIndex: number; bulletIndex: number; confirmed: boolean } }
   | { type: "REVERT_BULLET"; payload: { experienceIndex: number; bulletIndex: number } }
-  | { type: "EDIT_BULLET"; payload: { experienceIndex: number; bulletIndex: number; tailored: string } };
+  | { type: "EDIT_BULLET"; payload: { experienceIndex: number; bulletIndex: number; tailored: string } }
+  | { type: "CONFIRM_PROJECT_BULLET"; payload: { projectIndex: number; bulletIndex: number; confirmed: boolean } }
+  | { type: "EDIT_PROJECT_BULLET"; payload: { projectIndex: number; bulletIndex: number; tailored: string } }
+  | { type: "EDIT_SUMMARY"; payload: string };

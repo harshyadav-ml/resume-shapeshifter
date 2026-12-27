@@ -22,16 +22,18 @@ import type {
   MatchScore,
   ResumeGap,
   TailoredExperienceEntry,
+  TailoredProjectEntry,
   TailoredResume,
   RewrittenBullet,
 } from "@/types";
-import { mergeSkills } from "@/lib/utils";
+import { mergeSkills, mergeSkillCategories } from "@/lib/utils";
 import { calculateDynamicScore } from "@/lib/scoring";
 import { RESUME_PARSER_PROMPT_VERSION } from "@/lib/prompts/resume-parser";
 import { JD_EXTRACTION_PROMPT_VERSION } from "@/lib/prompts/jd-extraction";
 import { MATCH_SCORING_PROMPT_VERSION } from "@/lib/prompts/match-scoring";
 import { BULLET_REWRITER_PROMPT_VERSION } from "@/lib/prompts/bullet-rewriter";
 import { GAP_ANALYSIS_PROMPT_VERSION } from "@/lib/prompts/gap-analysis";
+import { SUMMARY_REWRITER_PROMPT_VERSION } from "@/lib/prompts/summary-rewriter";
 
 // ── Throttle delays ─────────────────────────────────────────────────────────
 // 2.5 s between pipeline step transitions (Steps 1→2→3 etc.)
@@ -308,6 +310,8 @@ export async function runTailoringPipeline(
       (exp) => ({
         company: exp.company,
         title: exp.title,
+        location: exp.location,
+        url: exp.url,
         bullets: exp.bullets.map((b) => ({
           original: b,
           tailored: b,
@@ -316,12 +320,34 @@ export async function runTailoringPipeline(
       })
     );
 
+    const tailoredProjects: TailoredProjectEntry[] = (safeResumeProfile.projects ?? []).map(
+      (proj) => ({
+        name: proj.name,
+        description: proj.description,
+        startDate: proj.startDate,
+        endDate: proj.endDate,
+        location: proj.location,
+        url: proj.url,
+        technologies: proj.technologies,
+        bullets: (proj.bullets ?? []).map((b) => ({
+          original: b,
+          tailored: b,
+          ...BULLET_FALLBACK,
+        })),
+      })
+    );
+
     let bulletCount = 0;
-    const totalBullets = safeResumeProfile.experience.reduce(
+    const totalExpBullets = safeResumeProfile.experience.reduce(
       (sum, exp) => sum + exp.bullets.length,
       0
     );
-    console.log(`[api] Total bullets to rewrite: ${totalBullets}`);
+    const totalProjBullets = (safeResumeProfile.projects ?? []).reduce(
+      (sum, proj) => sum + (proj.bullets?.length ?? 0),
+      0
+    );
+    const totalBullets = totalExpBullets + totalProjBullets;
+    console.log(`[api] Total bullets to rewrite: ${totalBullets} (exp=${totalExpBullets}, projects=${totalProjBullets})`);
 
     for (let ei = 0; ei < safeResumeProfile.experience.length; ei++) {
       const exp = safeResumeProfile.experience[ei];
@@ -352,35 +378,100 @@ export async function runTailoringPipeline(
           bulletErrors.push(
             `Failed to rewrite bullet ${bulletCount} ("${bullet.slice(0, 50)}..."): ${errMsg}`
           );
-          // Fallback is already pre-populated above — nothing more to do here
         }
 
-        // Flat 3.5 s delay after every bullet (skip after the last one).
-        const isLastBullet =
-          ei === safeResumeProfile.experience.length - 1 &&
-          bi === exp.bullets.length - 1;
-        if (!isLastBullet) {
+        if (bulletCount < totalBullets) {
           console.log(`[api] Waiting ${BULLET_DELAY_MS}ms before next bullet…`);
           await sleep(BULLET_DELAY_MS);
         }
       }
     }
 
+    for (let pi = 0; pi < (safeResumeProfile.projects ?? []).length; pi++) {
+      const proj = safeResumeProfile.projects[pi];
+      const projBullets = proj.bullets ?? [];
+      for (let bi = 0; bi < projBullets.length; bi++) {
+        bulletCount++;
+        const bullet = projBullets[bi];
+        console.log(`[api] Project Bullet ${bulletCount}/${totalBullets}: "${bullet.slice(0, 50)}..."`);
+
+        try {
+          if (!bullet || typeof bullet !== "string") {
+            throw new Error(
+              `Project bullet at [${pi}][${bi}] is not a string: ${JSON.stringify(bullet)}`
+            );
+          }
+
+          const rewrittenBullet = await rewriteBullet(
+            bullet,
+            proj.name,
+            "Project",
+            safeJdProfile as unknown as Record<string, unknown>,
+            signal
+          );
+          tailoredProjects[pi].bullets[bi] = rewrittenBullet;
+          console.log(`[api] Project Bullet ${bulletCount}/${totalBullets} ✓`);
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          console.error(`[api] Project Bullet ${bulletCount}/${totalBullets} FAILED:`, errMsg);
+          bulletErrors.push(
+            `Failed to rewrite project bullet ${bulletCount} ("${bullet.slice(0, 50)}..."): ${errMsg}`
+          );
+        }
+
+        if (bulletCount < totalBullets) {
+          console.log(`[api] Waiting ${BULLET_DELAY_MS}ms before next bullet…`);
+          await sleep(BULLET_DELAY_MS);
+        }
+      }
+    }
+
+    const tailoredSkillCategories =
+      safeResumeProfile.skillCategories && safeResumeProfile.skillCategories.length > 0
+        ? mergeSkillCategories(
+            safeResumeProfile.skillCategories,
+            safeJdProfile.requiredSkills,
+            safeJdProfile.preferredSkills
+          )
+        : undefined;
+
+    // ── Step 7: Tailor Professional Summary ───────────────────────────────
+    console.log("[api] Step 7 — tailoring summary");
+    onProgress?.({ step: "5/7", message: "Tailoring professional summary…" });
+    let tailoredSummary =
+      safeResumeProfile.summary ||
+      `Candidate applying for ${safeJdProfile.jobTitle} at ${safeJdProfile.company}.`;
+    try {
+      const sumRes = await callStep<{ tailoredSummary?: string }>(
+        "7",
+        { resumeProfile: safeResumeProfile, jdProfile: safeJdProfile },
+        signal,
+        1
+      );
+      if (typeof sumRes.tailoredSummary === "string" && sumRes.tailoredSummary.trim().length > 20) {
+        tailoredSummary = sumRes.tailoredSummary.trim();
+      }
+      console.log("[api] Step 7 ✓ — summary tailored");
+    } catch (err) {
+      console.warn("[api] Step 7 summary rewrite failed — keeping original summary:", err);
+    }
+    await sleep(STEP_DELAY_MS);
+
     const tailoredResume: TailoredResume = {
-      tailoredSummary:
-        safeResumeProfile.summary ||
-        `Professional applying for ${safeJdProfile.jobTitle} at ${safeJdProfile.company}.`,
+      tailoredSummary,
       tailoredSkills: mergeSkills(
         safeResumeProfile.skills,
         safeJdProfile.requiredSkills,
         safeJdProfile.preferredSkills
       ),
+      ...(tailoredSkillCategories ? { tailoredSkillCategories } : {}),
       tailoredExperience,
+      ...(tailoredProjects.length > 0 ? { tailoredProjects } : {}),
     };
 
     // ── Step 5: Gap analysis ──────────────────────────────────────────────
     console.log("[api] Step 5 — gap analysis");
-    onProgress?.({ step: "5/6", message: "Analyzing gaps…" });
+    onProgress?.({ step: "6/7", message: "Analyzing gaps…" });
     let gaps: ResumeGap[] = [];
     try {
       const result = await callStep<{ gaps: ResumeGap[] }>(
@@ -399,7 +490,7 @@ export async function runTailoringPipeline(
 
     // ── Step 6: Score tailored ────────────────────────────────────────────
     console.log("[api] Step 6 — scoring tailored resume");
-    onProgress?.({ step: "6/6", message: "Scoring tailored resume…" });
+    onProgress?.({ step: "7/7", message: "Scoring tailored resume…" });
 
     const tailoredForScoring = jsonClone({
       ...safeResumeProfile,
@@ -408,6 +499,10 @@ export async function runTailoringPipeline(
       experience: safeResumeProfile.experience.map((exp, i) => ({
         ...exp,
         bullets: tailoredExperience[i]?.bullets.map((b) => b.tailored) ?? exp.bullets,
+      })),
+      projects: (safeResumeProfile.projects ?? []).map((proj, i) => ({
+        ...proj,
+        bullets: tailoredProjects[i]?.bullets.map((b) => b.tailored) ?? proj.bullets,
       })),
     });
 
@@ -426,6 +521,10 @@ export async function runTailoringPipeline(
         1 // maxRetries = 1: fail-fast, never retry
       );
 
+      const hasChangedBullets =
+        tailoredExperience.some((exp) => exp.bullets.some((b) => b.original !== b.tailored)) ||
+        tailoredProjects.some((proj) => proj.bullets.some((b) => b.original !== b.tailored));
+
       if (result.fallbackToLocalScore || !result.tailoredScore) {
         console.warn("[api] Step 6 server flagged local fallback — calculating score locally");
         localScoreFallback = true;
@@ -433,21 +532,20 @@ export async function runTailoringPipeline(
           originalScore,
           safeJdProfile,
           tailoredExperience,
-          safeResumeProfile.skills
+          safeResumeProfile.skills,
+          tailoredProjects
         );
       } else {
         tailoredScore = result.tailoredScore;
         // Verify it improved over original; if not, dynamically calculate
-        if (
-          tailoredScore.overallScore <= originalScore.overallScore &&
-          tailoredExperience.some((exp) => exp.bullets.some((b) => b.original !== b.tailored))
-        ) {
+        if (tailoredScore.overallScore <= originalScore.overallScore && hasChangedBullets) {
           console.log("[api] Step 6 score mirrored original — dynamically recalculating based on changes");
           tailoredScore = calculateDynamicScore(
             originalScore,
             safeJdProfile,
             tailoredExperience,
-            safeResumeProfile.skills
+            safeResumeProfile.skills,
+            tailoredProjects
           );
         }
       }
@@ -464,7 +562,8 @@ export async function runTailoringPipeline(
         originalScore,
         safeJdProfile,
         tailoredExperience,
-        safeResumeProfile.skills
+        safeResumeProfile.skills,
+        tailoredProjects
       );
     }
 
@@ -493,6 +592,7 @@ export async function runTailoringPipeline(
       matchScoring: MATCH_SCORING_PROMPT_VERSION,
       bulletRewriter: BULLET_REWRITER_PROMPT_VERSION,
       gapAnalysis: GAP_ANALYSIS_PROMPT_VERSION,
+      summaryRewriter: SUMMARY_REWRITER_PROMPT_VERSION,
     };
 
     try {

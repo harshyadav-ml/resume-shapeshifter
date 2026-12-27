@@ -10,77 +10,138 @@
 
 import { z } from "zod";
 
+// ── Coercion Helpers ─────────────────────────────────────────────────────────
+/** Coerces null/undefined strings into a trimmed fallback rather than failing validation. */
+function safeStr(fallback = "") {
+  return z
+    .union([z.string(), z.null(), z.undefined()])
+    .transform((v) => (typeof v === "string" && v.trim() ? v.trim() : fallback))
+    .catch(fallback);
+}
+
+/** Sanitizes an array of strings: filters non-strings/empties, trims, caps item length and count. */
+function safeStringArray(maxItems: number, maxItemLen: number) {
+  return z
+    .union([z.array(z.unknown()), z.null(), z.undefined()])
+    .transform((arr) =>
+      Array.isArray(arr)
+        ? arr
+            .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+            .map((x) => x.trim().slice(0, maxItemLen))
+            .slice(0, maxItems)
+        : []
+    )
+    .catch([]);
+}
+
+/** Validates email if formatted cleanly; converts null/"N/A"/invalid strings to "". */
+const safeEmail = z
+  .union([z.string(), z.null(), z.undefined()])
+  .transform((v) => {
+    if (typeof v !== "string") return "";
+    const trimmed = v.trim();
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : "";
+  })
+  .catch("");
+
+/** Sanitizes a URL/link string, clearing obvious placeholders like "N/A". */
+function safeLinkStr() {
+  return z
+    .union([z.string(), z.null(), z.undefined()])
+    .transform((v) => {
+      if (typeof v !== "string") return "";
+      const s = v.trim();
+      if (!s || /^(none|n\/a|na|null|undefined|-)$/i.test(s)) return "";
+      return s;
+    })
+    .catch("");
+}
+
+export const ContactLinkSchema = z.object({
+  label: safeStr("Link"),
+  url: safeLinkStr(),
+});
+
+export const SkillCategorySchema = z.object({
+  category: safeStr("Technical Skills"),
+  items: safeStringArray(30, 80),
+});
+
+export const CertificationLinkSchema = z.object({
+  name: safeStr(""),
+  url: safeLinkStr(),
+});
+
 // ── Resume ──────────────────────────────────────────────────────────────────
 
 export const ContactInfoSchema = z.object({
-  /** Name must be non-empty — an LLM returning "" for name fails validation. */
-  name: z.string().min(1, "Name is required"),
-  /**
-   * Email must be a valid email address if present; allow empty string for
-   * resumes that have no email listed.
-   */
-  email: z.string().email().or(z.literal("")),
-  phone: z.string().optional().default(""),
-  location: z.string().optional().default(""),
-  linkedin: z.string().optional().default(""),
-  github: z.string().optional().default(""),
+  /** Default to "Candidate" for anonymized resumes rather than crashing Step 1. */
+  name: safeStr("Candidate"),
+  headline: safeStr(""),
+  email: safeEmail,
+  phone: safeStr(""),
+  location: safeStr(""),
+  linkedin: safeLinkStr(),
+  github: safeLinkStr(),
+  website: safeLinkStr(),
+  links: z.array(ContactLinkSchema).default([]).catch([]),
 });
 
 export const ExperienceEntrySchema = z.object({
   /**
    * Company name — coerced to a non-empty string.
    * If the LLM returns "" (e.g. for independent projects or training roles),
-   * .catch() silently substitutes a sensible default rather than failing
-   * validation and burning a costly retry.
+   * silently substitutes a sensible default rather than failing validation.
    */
-  company: z
-    .string()
-    .transform((val) => val.trim() || "Independent / Self-Directed")
-    .catch("Independent / Self-Directed"),
+  company: safeStr("Independent / Self-Directed"),
   /**
    * Job title — same defensive coercion as company.
    */
-  title: z
-    .string()
-    .transform((val) => val.trim() || "Independent Project")
-    .catch("Independent Project"),
-  startDate: z.string().catch(""),
-  endDate: z.string().catch(""),
+  title: safeStr("Independent Project"),
+  startDate: safeStr(""),
+  endDate: safeStr(""),
+  location: safeStr(""),
+  url: safeLinkStr(),
   /**
-   * Each bullet must be non-empty and at most 500 chars.
-   * Array capped at 15 bullets per entry to prevent runaway token consumption.
-   * .catch([]) ensures a malformed bullets array never fails the whole entry.
+   * Each bullet is trimmed and capped at 500 chars; empty entries are filtered out
+   * without discarding valid sibling bullets.
    */
-  bullets: z.array(z.string().min(1).max(500)).max(15).default([]).catch([]),
+  bullets: safeStringArray(15, 500),
 });
 
 export const ProjectEntrySchema = z.object({
-  name: z.string(),
-  description: z.string(),
-  bullets: z.array(z.string().min(1).max(500)).max(15).default([]),
-  technologies: z.array(z.string()).default([]),
+  name: safeStr("Project"),
+  description: safeStr(""),
+  startDate: safeStr(""),
+  endDate: safeStr(""),
+  location: safeStr(""),
+  url: safeLinkStr(),
+  bullets: safeStringArray(15, 500),
+  technologies: safeStringArray(30, 80),
 });
 
 export const EducationEntrySchema = z.object({
-  institution: z.string(),
-  degree: z.string(),
-  field: z.string(),
-  graduationDate: z.string(),
-  gpa: z.string().optional().default(""),
+  institution: safeStr(""),
+  degree: safeStr(""),
+  field: safeStr(""),
+  startDate: safeStr(""),
+  graduationDate: safeStr(""),
+  location: safeStr(""),
+  gpa: safeStr(""),
+  coursework: safeStr(""),
+  url: safeLinkStr(),
 });
 
 export const ResumeProfileSchema = z.object({
   contact: ContactInfoSchema,
-  summary: z.string().default(""),
-  /**
-   * Each skill must be non-empty and at most 80 chars.
-   * Array capped at 50 skills to prevent runaway token consumption.
-   */
-  skills: z.array(z.string().min(1).max(80)).max(50).default([]),
-  experience: z.array(ExperienceEntrySchema).default([]),
-  projects: z.array(ProjectEntrySchema).default([]),
-  education: z.array(EducationEntrySchema).default([]),
-  certifications: z.array(z.string()).default([]),
+  summary: safeStr(""),
+  skills: safeStringArray(50, 80),
+  skillCategories: z.array(SkillCategorySchema).default([]).catch([]),
+  experience: z.array(ExperienceEntrySchema).default([]).catch([]),
+  projects: z.array(ProjectEntrySchema).default([]).catch([]),
+  education: z.array(EducationEntrySchema).default([]).catch([]),
+  certifications: safeStringArray(30, 120),
+  certificationLinks: z.array(CertificationLinkSchema).default([]).catch([]),
 });
 
 // ── ResumeIngestionSchema ────────────────────────────────────────────────────
@@ -154,96 +215,149 @@ export const ResumeIngestionSchema = z.object({
 
 // ── Job Description ─────────────────────────────────────────────────────────
 
-export const SeniorityLevelSchema = z.enum([
-  "intern",
-  "junior",
-  "mid",
-  "senior",
-  "lead",
-  "principal",
-]);
+export const SeniorityLevelSchema = z
+  .union([z.string(), z.null(), z.undefined()])
+  .transform((val) => {
+    const norm = typeof val === "string" ? val.trim().toLowerCase() : "";
+    if (norm === "intern" || norm.includes("intern")) return "intern" as const;
+    if (norm === "junior" || norm.includes("entry") || norm === "jr") return "junior" as const;
+    if (norm === "senior" || norm.includes("sr") || norm === "staff") return "senior" as const;
+    if (norm === "lead" || norm.includes("manager")) return "lead" as const;
+    if (norm === "principal" || norm.includes("architect") || norm.includes("director"))
+      return "principal" as const;
+    return "mid" as const;
+  })
+  .catch("mid");
 
 export const JobDescriptionProfileSchema = z.object({
-  jobTitle: z.string(),
-  company: z.string(),
-  requiredSkills: z.array(z.string()).default([]),
-  preferredSkills: z.array(z.string()).default([]),
-  responsibilities: z.array(z.string()).default([]),
-  qualifications: z.array(z.string()).default([]),
-  tools: z.array(z.string()).default([]),
-  keywords: z.array(z.string()).default([]),
-  seniorityLevel: SeniorityLevelSchema.default("mid"),
-  domainSignals: z.array(z.string()).default([]),
-  softSkills: z.array(z.string()).default([]),
+  jobTitle: safeStr("Target Role"),
+  company: safeStr("Target Company"),
+  requiredSkills: safeStringArray(40, 120),
+  preferredSkills: safeStringArray(40, 120),
+  responsibilities: safeStringArray(30, 500),
+  qualifications: safeStringArray(30, 500),
+  tools: safeStringArray(40, 100),
+  keywords: safeStringArray(40, 100),
+  seniorityLevel: SeniorityLevelSchema,
+  domainSignals: safeStringArray(20, 100),
+  softSkills: safeStringArray(20, 100),
 });
 
 // ── Match Score ──────────────────────────────────────────────────────────────
 
+const clampedScore = z
+  .number()
+  .transform((n) => Math.min(100, Math.max(0, Math.round(n))))
+  .catch(0);
+
+const nonNegInt = z
+  .number()
+  .transform((n) => Math.max(0, Math.round(n)))
+  .catch(0);
+
 export const MatchScoreSchema = z.object({
-  matched_skills: z.number().int().min(0),
-  total_required_skills: z.number().int().min(0),
-  overallScore: z.number().min(0).max(100),
-  skillCoverageScore: z.number().min(0).max(100),
-  responsibilityAlignmentScore: z.number().min(0).max(100),
-  keywordScore: z.number().min(0).max(100),
-  seniorityScore: z.number().min(0).max(100),
-  criticalMissingRequirements: z.array(z.string()).default([]),
-  explanation: z.string(),
+  matched_skills: nonNegInt,
+  total_required_skills: nonNegInt,
+  overallScore: clampedScore,
+  skillCoverageScore: clampedScore,
+  responsibilityAlignmentScore: clampedScore,
+  keywordScore: clampedScore,
+  seniorityScore: clampedScore,
+  criticalMissingRequirements: safeStringArray(30, 150),
+  explanation: safeStr(""),
 });
 
 // ── Tailored Resume ─────────────────────────────────────────────────────────
 
-export const ConfidenceLevelSchema = z.enum(["high", "medium", "low"]);
+export const ConfidenceLevelSchema = z
+  .union([z.string(), z.null(), z.undefined()])
+  .transform((val) => {
+    const norm = typeof val === "string" ? val.trim().toLowerCase() : "";
+    if (norm === "low") return "low" as const;
+    if (norm === "medium" || norm === "med") return "medium" as const;
+    return "high" as const;
+  })
+  .catch("medium");
 
 export const RewrittenBulletSchema = z.object({
   /** Original bullet text — must be non-empty. */
   original: z.string().min(1),
   /**
-   * Tailored bullet text — must be non-empty and at most 600 chars.
-   * This guards against hallucinated 500-word bullets.
+   * Tailored bullet text — trimmed and capped at 600 chars to guard against runaway output.
    */
-  tailored: z.string().min(1).max(600),
-  changeReason: z.string(),
-  keywordsAddressed: z.array(z.string()).default([]),
+  tailored: z
+    .string()
+    .min(1)
+    .transform((s) => s.trim().slice(0, 600)),
+  changeReason: safeStr("Tailored for target role alignment"),
+  keywordsAddressed: safeStringArray(20, 80),
   confidence: ConfidenceLevelSchema,
-  riskFlag: z.string().default(""),
+  riskFlag: safeStr(""),
 });
 
 export const TailoredExperienceEntrySchema = z.object({
-  company: z.string(),
-  title: z.string(),
-  bullets: z.array(RewrittenBulletSchema).default([]),
+  company: safeStr("Independent / Self-Directed"),
+  title: safeStr("Independent Project"),
+  location: safeStr(""),
+  url: safeLinkStr(),
+  bullets: z.array(RewrittenBulletSchema).default([]).catch([]),
+});
+
+export const TailoredProjectEntrySchema = z.object({
+  name: safeStr("Project"),
+  description: safeStr(""),
+  startDate: safeStr(""),
+  endDate: safeStr(""),
+  location: safeStr(""),
+  url: safeLinkStr(),
+  technologies: safeStringArray(30, 80),
+  bullets: z.array(RewrittenBulletSchema).default([]).catch([]),
 });
 
 export const TailoredResumeSchema = z.object({
-  tailoredSummary: z.string(),
-  tailoredSkills: z.array(z.string()).default([]),
-  tailoredExperience: z.array(TailoredExperienceEntrySchema).default([]),
+  tailoredSummary: safeStr(""),
+  tailoredSkills: safeStringArray(60, 80),
+  tailoredSkillCategories: z.array(SkillCategorySchema).default([]).catch([]),
+  tailoredExperience: z.array(TailoredExperienceEntrySchema).default([]).catch([]),
+  tailoredProjects: z.array(TailoredProjectEntrySchema).default([]).catch([]),
   /**
    * originalSkills is stored alongside the tailored resume for hallucination
    * cross-checking in prompts (verifying tailored skills ⊆ original skills ∪ JD skills).
    */
-  originalSkills: z.array(z.string()).default([]),
+  originalSkills: safeStringArray(60, 80),
 });
 
 // ── Gap Analysis ────────────────────────────────────────────────────────────
 
-export const GapImportanceSchema = z.enum(["high", "medium", "low"]);
+export const GapImportanceSchema = z
+  .union([z.string(), z.null(), z.undefined()])
+  .transform((val) => {
+    const norm = typeof val === "string" ? val.trim().toLowerCase() : "";
+    if (norm === "high") return "high" as const;
+    if (norm === "low") return "low" as const;
+    return "medium" as const;
+  })
+  .catch("medium");
 
 export const ResumeGapSchema = z.object({
-  name: z.string(),
+  name: safeStr("Qualification Gap"),
   importance: GapImportanceSchema,
-  jdEvidence: z.string(),
-  resumeEvidence: z.string().default(""),
-  suggestedAction: z.string(),
-  canSafelyAdd: z.boolean(),
+  jdEvidence: safeStr(""),
+  resumeEvidence: safeStr(""),
+  suggestedAction: safeStr("Review this requirement against your experience before applying."),
+  canSafelyAdd: z.boolean().catch(false),
 });
 
 export const GapAnalysisResultSchema = z.object({
-  gaps: z.array(ResumeGapSchema).default([]),
+  gaps: z.array(ResumeGapSchema).default([]).catch([]),
 });
 
 // ── Tailoring Run ───────────────────────────────────────────────────────────
+
+export const SummaryRewriteResultSchema = z.object({
+  tailoredSummary: safeStr(""),
+  changeReason: safeStr(""),
+});
 
 export const TailoringRunSchema = z.object({
   id: z.string(),
@@ -307,6 +421,11 @@ export const StepInputSchemas = {
   }),
   /** Step 6: Score tailored — body: { resumeProfile, jdProfile } */
   "6": z.object({
+    resumeProfile: ResumeProfileSchema,
+    jdProfile: JobDescriptionProfileSchema,
+  }),
+  /** Step 7: Tailor summary — body: { resumeProfile, jdProfile } */
+  "7": z.object({
     resumeProfile: ResumeProfileSchema,
     jdProfile: JobDescriptionProfileSchema,
   }),
